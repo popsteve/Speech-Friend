@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Speech Friend — 演讲分析器</title>
+    <meta name="description" content="实时语速分析与演讲节奏训练工具" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles/index.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- ── Header ──────────────────────────────────── -->
+      <header class="app-header">
+        <div class="header-left">
+          <div class="logo-icon">🎤</div>
+          <h1 class="app-title">Speech Friend</h1>
+          <span class="app-subtitle">演讲分析器</span>
+        </div>
+        <div class="header-right">
+          <div class="vosk-status" id="voskStatus">
+            <span class="status-dot"></span>
+            <span class="status-text">检查引擎...</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- ── Tab Navigation ──────────────────────────── -->
+      <nav class="tab-nav">
+        <button class="tab-btn active" data-tab="live">
+          <span class="tab-icon">🔴</span>
+          <span class="tab-label">实时排练</span>
+        </button>
+        <button class="tab-btn" data-tab="upload">
+          <span class="tab-icon">📁</span>
+          <span class="tab-label">上传分析</span>
+        </button>
+      </nav>
+
+      <!-- ── Live Tab ────────────────────────────────── -->
+      <main class="tab-content active" id="tab-live">
+        <!-- Oscilloscope -->
+        <section class="oscilloscope-section">
+          <div class="section-header">
+            <h2>示波器 Oscilloscope</h2>
+            <div class="oscilloscope-legend">
+              <span class="legend-item legend-green">正常</span>
+              <span class="legend-item legend-amber">偏差</span>
+              <span class="legend-item legend-red">警告</span>
+              <span class="legend-item legend-pause">停顿</span>
+            </div>
+          </div>
+          <div class="canvas-wrapper" id="liveCanvasWrapper">
+            <canvas id="liveOscilloscope"></canvas>
+            <div class="volume-meter-container">
+              <div class="volume-meter-bar" id="volumeMeter"></div>
+            </div>
+            <div class="canvas-overlay" id="liveOverlay">
+              <p>点击"开始"按钮开始排练</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Metrics Dashboard -->
+        <section class="metrics-row">
+          <div class="metric-card highlight" id="metricCurrent">
+            <div class="metric-label">当前</div>
+            <div class="metric-value"><span id="currentCPM">—</span></div>
+            <div class="metric-unit">字/分</div>
+          </div>
+          <div class="metric-card" id="metricAverage">
+            <div class="metric-label">平均</div>
+            <div class="metric-value"><span id="averageCPM">—</span></div>
+            <div class="metric-unit">字/分</div>
+          </div>
+          <div class="metric-card" id="metricChars">
+            <div class="metric-label">字数</div>
+            <div class="metric-value"><span id="charCount">0</span></div>
+            <div class="metric-unit">字</div>
+          </div>
+          <div class="metric-card" id="metricTime">
+            <div class="metric-label">时间</div>
+            <div class="metric-value"><span id="elapsedTime">0:00</span></div>
+            <div class="metric-unit">经过</div>
+          </div>
+          <div class="metric-card" id="metricPauses">
+            <div class="metric-label">停顿</div>
+            <div class="metric-value"><span id="pauseCount">0</span></div>
+            <div class="metric-unit">次</div>
+          </div>
+        </section>
+
+        <!-- Controls -->
+        <section class="controls-row">
+          <div class="target-control">
+            <label class="target-label">🎯 目标</label>
+            <input
+              type="range"
+              id="targetCPMSlider"
+              min="100"
+              max="400"
+              value="250"
+              step="10"
+            />
+            <span class="target-value" id="targetCPMValue">250 字/分</span>
+          </div>
+          <div class="action-buttons">
+            <button class="btn btn-start" id="btnStart">
+              <span class="btn-icon">▶</span> 开始
+            </button>
+            <button class="btn btn-stop" id="btnStop" disabled>
+              <span class="btn-icon">⏹</span> 停止
+            </button>
+          </div>
+        </section>
+
+        <!-- Transcript -->
+        <section class="transcript-section">
+          <h3>实时转写</h3>
+          <div class="transcript-box" id="transcriptBox">
+            <p class="transcript-placeholder">
+              开始录音后，转写的文字将显示在这里...
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <!-- ── Upload Tab ──────────────────────────────── -->
+      <main class="tab-content" id="tab-upload">
+        <section class="upload-section">
+          <div class="upload-zone" id="uploadZone">
+            <div class="upload-icon">📂</div>
+            <h3>拖放音频文件到此处</h3>
+            <p>支持 MP3 / WAV / M4A / OGG</p>
+            <button class="btn btn-outline" id="btnPickFile">选择文件</button>
+            <input
+              type="file"
+              id="fileInput"
+              accept=".mp3,.wav,.m4a,.ogg"
+              hidden
+            />
+          </div>
+        </section>
+
+        <!-- Upload results (hidden initially) -->
+        <section
+          class="upload-results"
+          id="uploadResults"
+          style="display: none"
+        >
+          <div class="section-header">
+            <h2>分析结果</h2>
+            <span class="file-name" id="uploadFileName"></span>
+          </div>
+          <div class="canvas-wrapper" id="uploadCanvasWrapper">
+            <canvas id="uploadOscilloscope"></canvas>
+          </div>
+          <section class="metrics-row" id="uploadMetrics">
+            <div class="metric-card highlight">
+              <div class="metric-label">平均</div>
+              <div class="metric-value"><span id="uploadAvgCPM">—</span></div>
+              <div class="metric-unit">字/分</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">最高</div>
+              <div class="metric-value"><span id="uploadMaxCPM">—</span></div>
+              <div class="metric-unit">字/分</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">最低</div>
+              <div class="metric-value"><span id="uploadMinCPM">—</span></div>
+              <div class="metric-unit">字/分</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">总字数</div>
+              <div class="metric-value">
+                <span id="uploadTotalChars">—</span>
+              </div>
+              <div class="metric-unit">字</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-label">停顿</div>
+              <div class="metric-value">
+                <span id="uploadPauseCount">—</span>
+              </div>
+              <div class="metric-unit">次</div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
