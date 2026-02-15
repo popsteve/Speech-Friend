@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "koffi": "^2.15.1",
-    "vosk": "^0.3.39"
+    "vosk": "^0.3.39",
+    "vosk-browser": "^0.0.8"
   }
 }

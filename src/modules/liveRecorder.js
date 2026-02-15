@@ -1,6 +1,7 @@
 /**
  * Live Recorder — Captures microphone audio and streams to Vosk via IPC
  * Falls back to Web Speech API if running in browser (dev mode without Electron)
+ * Falls back to vosk-browser (WASM) if Web Speech API is unavailable or on iOS
  */
 
 import { extractChineseChars } from './cpmCalculator.js';
@@ -26,8 +27,31 @@ export class LiveRecorder {
     // Fallback: Web Speech API (for browser dev mode)
     this.webSpeechRecognition = null;
 
+    // Fallback: Vosk Browser (WASM)
+    this.voskBrowserRecognizer = null;
+    this.voskBrowserModel = null;
+
     this._useVosk = typeof window.speechAPI !== 'undefined';
-    console.log('[LiveRecorder] Engine:', this._useVosk ? 'Vosk/Electron' : 'Web Speech API/Browser');
+
+    // Check for iOS (including iPadOS)
+    const isIOS = typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+    const hasWebSpeech = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    // Priority: Electron > Vosk Browser (iOS) > Web Speech > Vosk Browser (other)
+    if (this._useVosk) {
+      this.mode = 'electron';
+    } else if (isIOS) {
+      this.mode = 'vosk-browser';
+    } else if (hasWebSpeech) {
+      this.mode = 'webspeech';
+    } else {
+      this.mode = 'vosk-browser';
+    }
+
+    console.log('[LiveRecorder] Engine:', this.mode);
   }
 
   get elapsedMs() {
@@ -42,10 +66,17 @@ export class LiveRecorder {
     this.startTime = Date.now();
     this.isRecording = true;
 
-    if (this._useVosk) {
-      await this._startVosk();
-    } else {
-      await this._startWebSpeech();
+    try {
+      if (this.mode === 'electron') {
+        await this._startVosk();
+      } else if (this.mode === 'webspeech') {
+        await this._startWebSpeech();
+      } else {
+        await this._startVoskBrowser();
+      }
+    } catch (e) {
+      this.onError?.(e.message || '启动录音失败');
+      this.stop();
     }
   }
 
@@ -53,14 +84,16 @@ export class LiveRecorder {
     console.log('[LiveRecorder] Stopping...');
     this.isRecording = false;
 
-    if (this._useVosk) {
+    if (this.mode === 'electron') {
       await this._stopVosk();
-    } else {
+    } else if (this.mode === 'webspeech') {
       this._stopWebSpeech();
+    } else {
+      await this._stopVoskBrowser();
     }
   }
 
-  // ── Vosk Path ─────────────────────────────────────────────────
+  // ── Vosk Path (Electron) ──────────────────────────────────────
 
   async _startVosk() {
     const log = (msg) => {
@@ -135,6 +168,7 @@ export class LiveRecorder {
       console.error('[LiveRecorder] Vosk start error:', err);
       log(`ERROR: ${err.message}`);
       this.onError?.(err.message || '麦克风访问失败');
+      throw err;
     }
   }
 
@@ -240,7 +274,7 @@ export class LiveRecorder {
     this.analyser = null;
   }
 
-  // ── Web Speech API Fallback (for browser dev) ─────────────────
+  // ── Web Speech API Fallback ───────────────────────────────────
 
   async _startWebSpeech() {
     console.log('[LiveRecorder] Initializing Web Speech API...');
@@ -258,8 +292,7 @@ export class LiveRecorder {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      this.onError?.('浏览器不支持语音识别');
-      return;
+      throw new Error('浏览器不支持语音识别');
     }
 
     this.webSpeechRecognition = new SpeechRecognition();
@@ -298,7 +331,7 @@ export class LiveRecorder {
     this.webSpeechRecognition.onerror = (event) => {
       console.error('[LiveRecorder] Web Speech Error:', event.error);
       if (event.error === 'network') {
-        this.onError?.('网络连接错误：无法连接到 Google 语音服务。建议使用 Electron + Vosk 模式进行离线识别。');
+        this.onError?.('网络连接错误：无法连接到 Google 语音服务。');
       } else if (event.error === 'not-allowed') {
         this.onError?.('权限错误：麦克风访问被拒绝。');
       } else if (event.error === 'no-speech') {
@@ -328,6 +361,105 @@ export class LiveRecorder {
     if (this.webSpeechRecognition) {
       this.webSpeechRecognition.stop();
       this.webSpeechRecognition = null;
+    }
+    this._cleanupAudio();
+  }
+
+  // ── Vosk Browser (WASM) ───────────────────────────────────────
+
+  async _startVoskBrowser() {
+    console.log('[LiveRecorder] Initializing Vosk Browser...');
+
+    // Dynamic import to avoid bundling if not needed
+    try {
+      const { createModel } = await import('vosk-browser');
+
+      const modelUrl = '/models/vosk-model-small-cn-0.22.tar.gz';
+      console.log(`[LiveRecorder] Loading model from ${modelUrl}...`);
+
+      // Load model (singleton pattern if possible, but here we create new for simplicity)
+      if (!this.voskBrowserModel) {
+        try {
+          this.voskBrowserModel = await createModel(modelUrl);
+        } catch (modelErr) {
+          console.error('[LiveRecorder] Failed to load model:', modelErr);
+          throw new Error('无法加载语音模型。请确保已下载 vosk-model-small-cn-0.22.tar.gz 并放置在 public/models/ 目录下。详见 README。');
+        }
+      }
+
+      this.voskBrowserRecognizer = new this.voskBrowserModel.KaldiRecognizer(16000);
+
+      this.voskBrowserRecognizer.on("result", (message) => {
+        const text = message.result.text;
+        if (text) {
+          console.log('[LiveRecorder] Vosk Browser Final:', text);
+          this._processRecognizedText(text);
+        }
+      });
+
+      this.voskBrowserRecognizer.on("partialresult", (message) => {
+        const partial = message.result.partial;
+        if (partial) {
+          this.onPartialResult?.(this.totalText + partial);
+        }
+      });
+
+      // Audio setup
+      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          sampleRate: 16000 // Request 16k if possible
+        },
+      });
+
+      this.audioContext = new AudioContext({ sampleRate: 16000 }); // Try to force 16k
+      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      this._startVolumeAnalysis(source);
+
+      await this.audioContext.audioWorklet.addModule('/pcm-processor.js');
+      this._workletNode = new AudioWorkletNode(this.audioContext, 'pcm-processor');
+
+      this._workletNode.port.onmessage = (e) => {
+        if (!this.isRecording || !this.voskBrowserRecognizer) return;
+        // e.data is ArrayBuffer (Float32)
+        const float32 = new Float32Array(e.data);
+        // vosk-browser accepts Float32Array directly and handles downsampling if needed?
+        // Docs say "AudioBuffer or Float32Array".
+
+        if (this.audioContext.sampleRate !== 16000) {
+             const resampled = this._resampleTo16k(float32, this.audioContext.sampleRate);
+             // acceptWaveform expects Float32Array or AudioBuffer.
+             this.voskBrowserRecognizer.acceptWaveform(resampled);
+        } else {
+             this.voskBrowserRecognizer.acceptWaveform(float32);
+        }
+      };
+
+      source.connect(this._workletNode);
+      this._workletNode.connect(this.audioContext.destination); // Keep pipeline alive
+      console.log('[LiveRecorder] Vosk Browser started');
+
+    } catch (err) {
+      console.error('[LiveRecorder] Vosk Browser error:', err);
+      throw err;
+    }
+  }
+
+  async _stopVoskBrowser() {
+    if (this.voskBrowserRecognizer) {
+      this.voskBrowserRecognizer.remove(); // Clean up workers
+      this.voskBrowserRecognizer = null;
+    }
+
+    // Model instance might need cleanup? vosk-browser model.terminate()?
+    // We keep model loaded for reuse.
+
+    if (this._workletNode) {
+      this._workletNode.port.postMessage('stop');
+      this._workletNode.disconnect();
+      this._workletNode = null;
     }
     this._cleanupAudio();
   }
