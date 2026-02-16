@@ -26,7 +26,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initTabs();
   initControls();
   initUpload();
-  checkVoskStatus();
+  checkVoskStatus().catch(err => {
+    console.error('[App] Failed to check Vosk status:', err);
+  });
 });
 
 function initModules() {
@@ -78,13 +80,17 @@ function initModules() {
 // ── Tabs ──────────────────────────────────────────────────────────
 function initTabs() {
   document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const tab = btn.dataset.tab;
       if (tab === state.activeTab) return;
 
       // Stop recording if switching away from live
       if (state.isRecording && state.activeTab === 'live') {
-        stopRecording();
+        try {
+          await stopRecording();
+        } catch (err) {
+          console.error('[App] Failed to stop recording on tab switch:', err);
+        }
       }
 
       state.activeTab = tab;
@@ -116,10 +122,22 @@ function initControls() {
   });
 
   // Start button
-  btnStart.addEventListener('click', () => startRecording());
+  btnStart.addEventListener('click', async () => {
+    try {
+      await startRecording();
+    } catch (err) {
+      console.error('[App] Failed to start recording:', err);
+    }
+  });
 
   // Stop button
-  btnStop.addEventListener('click', () => stopRecording());
+  btnStop.addEventListener('click', async () => {
+    try {
+      await stopRecording();
+    } catch (err) {
+      console.error('[App] Failed to stop recording:', err);
+    }
+  });
 }
 
 async function startRecording() {
@@ -181,7 +199,7 @@ async function startRecording() {
     '<p class="transcript-placeholder">正在聆听...</p>';
 }
 
-function stopRecording() {
+async function stopRecording() {
   if (!state.isRecording) return;
   state.isRecording = false;
 
@@ -193,7 +211,7 @@ function stopRecording() {
   btnStart.innerHTML = '<span class="btn-icon">▶</span> 开始';
 
   // Stop everything
-  recorder.stop();
+  await recorder.stop();
   dashboard.stopTimer();
   liveOscilloscope.stop();
 
@@ -245,7 +263,7 @@ function initUpload() {
   });
 }
 
-function handleUploadedFile(file) {
+async function handleUploadedFile(file) {
   const allowedTypes = ['audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/m4a', 'audio/ogg'];
   const ext = file.name.split('.').pop().toLowerCase();
   const allowedExts = ['mp3', 'wav', 'ogg', 'm4a'];
@@ -280,7 +298,12 @@ function handleUploadedFile(file) {
     alert(`分析失败: ${msg}`);
   };
 
-  uploader.analyzeFile(file);
+  try {
+    await uploader.analyzeFile(file);
+  } catch (err) {
+    console.error('[App] analyzeFile unexpected error:', err);
+    uploader.onError?.(err.message || '文件分析过程中发生了意外错误');
+  }
 }
 
 // ── Vosk Status ───────────────────────────────────────────────────
