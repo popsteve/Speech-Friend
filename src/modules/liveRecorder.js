@@ -4,6 +4,7 @@
  */
 
 import { extractChineseChars } from './cpmCalculator.js';
+import { createModel } from 'vosk-browser';
 
 export class LiveRecorder {
   constructor() {
@@ -26,8 +27,20 @@ export class LiveRecorder {
     // Fallback: Web Speech API (for browser dev mode)
     this.webSpeechRecognition = null;
 
+    // Vosk Browser (for iOS)
+    this.voskRecognizer = null;
+    this.voskModel = null;
+
     this._useVosk = typeof window.speechAPI !== 'undefined';
-    console.log('[LiveRecorder] Engine:', this._useVosk ? 'Vosk/Electron' : 'Web Speech API/Browser');
+    // Check if we are on iOS (and not in Electron)
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    this.useVoskBrowser = !this._useVosk && isIOS;
+
+    console.log('[LiveRecorder] Engine:',
+      this._useVosk ? 'Vosk/Electron' :
+      this.useVoskBrowser ? 'Vosk/Browser (WASM)' :
+      'Web Speech API/Browser'
+    );
   }
 
   get elapsedMs() {
@@ -44,6 +57,8 @@ export class LiveRecorder {
 
     if (this._useVosk) {
       await this._startVosk();
+    } else if (this.useVoskBrowser) {
+      await this._startVoskBrowser();
     } else {
       await this._startWebSpeech();
     }
@@ -55,6 +70,8 @@ export class LiveRecorder {
 
     if (this._useVosk) {
       await this._stopVosk();
+    } else if (this.useVoskBrowser) {
+      await this._stopVoskBrowser();
     } else {
       this._stopWebSpeech();
     }
@@ -238,6 +255,95 @@ export class LiveRecorder {
       this.mediaStream = null;
     }
     this.analyser = null;
+  }
+
+  // ── Vosk Browser (WASM) ───────────────────────────────────────
+
+  async _startVoskBrowser() {
+    console.log('[LiveRecorder] Initializing Vosk Browser...');
+
+    try {
+      if (!this.voskModel) {
+        console.log('[LiveRecorder] Loading model...');
+        this.voskModel = await createModel('/models/vosk-model-small-cn-0.22.tar.gz');
+        console.log('[LiveRecorder] Model loaded');
+      }
+
+      this.voskRecognizer = new this.voskModel.KaldiRecognizer(16000);
+
+      this.voskRecognizer.on("result", (message) => {
+        if (message.result && message.result.text) {
+          console.log(`[VoskBrowser] Result: ${message.result.text}`);
+          this._processRecognizedText(message.result.text);
+        }
+      });
+
+      this.voskRecognizer.on("partialresult", (message) => {
+        if (message.result && message.result.partial) {
+          this.onPartialResult?.(this.totalText + message.result.partial);
+        }
+      });
+
+      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          channelCount: 1,
+          sampleRate: 16000
+        },
+      });
+
+      this.audioContext = new AudioContext({ sampleRate: 16000 });
+      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      this._startVolumeAnalysis(source);
+
+      // Reuse pcm-processor if possible, but Vosk Browser example uses ScriptProcessor or AudioWorklet to feed Float32
+      // Let's use AudioWorklet if available (since we have pcm-processor.js)
+      // Note: pcm-processor.js converts to Int16, but vosk-browser recognizer.acceptWaveform takes AudioBuffer or Float32Array?
+      // Looking at the example: recognizer.acceptWaveform(event.inputBuffer) where inputBuffer is AudioBuffer.
+      // So we can feed Float32Array or AudioBuffer.
+      // Since pcm-processor converts to Int16, we should probably just use a ScriptProcessor here or a simpler worklet
+      // to get Float32 data. OR we can use pcm-processor and convert back, or modify pcm-processor.
+      // Simpler: Use ScriptProcessor for now as in the example, or use AudioWorklet to get Float32.
+
+      // Let's try reusing pcm-processor but we need to handle the fact it sends Int16.
+      // Actually, vosk-browser acceptWaveform can likely handle Int16 if configured? No, usually Float32.
+      // Let's use a standard ScriptProcessor for simplicity as per vosk-browser example,
+      // since iOS supports it adequately for this purpose.
+
+      const processor = this.audioContext.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = (event) => {
+        if (!this.isRecording) return;
+        try {
+          // Pass the AudioBuffer directly
+          this.voskRecognizer.acceptWaveform(event.inputBuffer);
+        } catch (error) {
+          console.error('[LiveRecorder] acceptWaveform failed', error);
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(this.audioContext.destination);
+      this.scriptProcessor = processor;
+
+      console.log('[LiveRecorder] Vosk Browser started');
+
+    } catch (err) {
+      console.error('[LiveRecorder] Vosk Browser Error:', err);
+      this.onError?.(`Vosk Browser Error: ${err.message}`);
+    }
+  }
+
+  async _stopVoskBrowser() {
+    if (this.voskRecognizer) {
+      this.voskRecognizer.remove();
+      this.voskRecognizer = null;
+    }
+    if (this.scriptProcessor) {
+      this.scriptProcessor.disconnect();
+      this.scriptProcessor = null;
+    }
+    this._cleanupAudio();
   }
 
   // ── Web Speech API Fallback (for browser dev) ─────────────────
